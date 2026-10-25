@@ -11,7 +11,7 @@
 //! than restating it: 171 values for 342 pixels, two pixels to a count, and
 //! the run $00-$93 followed by $E9-$FF.
 
-use sega_vdp::{DOTS_PER_LINE, SegaVdp, VdpRegion, VdpVariant};
+use emu198x_sega_315_5124::{DOTS_PER_LINE, SegaVdp, VdpRegion, VdpVariant};
 
 fn vdp() -> SegaVdp {
     SegaVdp::new(VdpRegion::Ntsc, VdpVariant::Sms2)

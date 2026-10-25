@@ -3,7 +3,7 @@
 //! https://www.smspower.org/Homebrew/SMSVDPTest-SMS
 //! MAME 315_5124 select_sprites and Genesis Plus GX parse_satb_m4 agree.
 
-use sega_vdp::{SegaVdp, VdpRegion, VdpVariant};
+use emu198x_sega_315_5124::{SegaVdp, VdpRegion, VdpVariant};
 
 fn register(vdp: &mut SegaVdp, index: u8, value: u8) {
     vdp.write_control(value);

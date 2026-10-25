@@ -11,7 +11,7 @@
 //! pattern it comes from, so the whole matrix is two independent bits and
 //! the test walks all four corners of it.
 
-use sega_vdp::{SegaVdp, VdpRegion, VdpVariant};
+use emu198x_sega_315_5124::{SegaVdp, VdpRegion, VdpVariant};
 
 const REGION: VdpRegion = VdpRegion::Ntsc;
 

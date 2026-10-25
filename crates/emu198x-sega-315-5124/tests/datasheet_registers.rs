@@ -8,7 +8,7 @@
 //! the reference gives, so what is under test is the register decode a game
 //! actually exercises rather than our own field layout.
 
-use sega_vdp::{SegaVdp, VdpRegion, VdpVariant};
+use emu198x_sega_315_5124::{SegaVdp, VdpRegion, VdpVariant};
 
 const REGION: VdpRegion = VdpRegion::Ntsc;
 

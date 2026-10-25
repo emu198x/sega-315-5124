@@ -10,7 +10,7 @@
 //! R2 decodes differently, the name table grows, the $D0 sprite terminator
 //! stops working, and the vertical scroll wraps at 256 rather than 224.
 
-use sega_vdp::{ACTIVE_WIDTH, SegaVdp, VdpRegion, VdpVariant};
+use emu198x_sega_315_5124::{ACTIVE_WIDTH, SegaVdp, VdpRegion, VdpVariant};
 
 const BACKDROP: u8 = 0x30;
 

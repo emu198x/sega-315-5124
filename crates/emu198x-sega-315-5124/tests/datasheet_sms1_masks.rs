@@ -16,7 +16,7 @@
 //! `vdp_render.c`, and the `reg[3] << 1` / `(reg[4] & 0x07) << 6` pair in
 //! `render_bg_m4` that splits the background tile index between bitplanes.
 
-use sega_vdp::{SegaVdp, VdpRegion, VdpVariant};
+use emu198x_sega_315_5124::{SegaVdp, VdpRegion, VdpVariant};
 
 const REGION: VdpRegion = VdpRegion::Ntsc;
 const BACKDROP: u8 = 0x30;

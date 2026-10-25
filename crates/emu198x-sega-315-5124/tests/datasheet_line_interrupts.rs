@@ -12,7 +12,7 @@
 //! block before the vblank section, ahead of the code that sets the frame
 //! flag, and reloads only afterwards.
 
-use sega_vdp::{SegaVdp, VdpRegion, VdpVariant};
+use emu198x_sega_315_5124::{SegaVdp, VdpRegion, VdpVariant};
 
 fn write_register(vdp: &mut SegaVdp, reg: u8, value: u8) {
     vdp.write_control(value);

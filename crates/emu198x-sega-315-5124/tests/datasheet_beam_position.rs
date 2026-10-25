@@ -6,7 +6,7 @@
 //! systems part company, because `dot` and `scanline` both count from the
 //! *picture* while the framebuffer counts from the top-left of the window.
 
-use sega_vdp::{DOTS_PER_LINE, SegaVdp, VdpRegion, VdpVariant};
+use emu198x_sega_315_5124::{DOTS_PER_LINE, SegaVdp, VdpRegion, VdpVariant};
 
 fn vdp(region: VdpRegion) -> SegaVdp {
     let mut vdp = SegaVdp::new(region, VdpVariant::Sms2);

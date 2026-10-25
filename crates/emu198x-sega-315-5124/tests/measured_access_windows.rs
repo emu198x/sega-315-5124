@@ -24,7 +24,7 @@
 //! These tests drive the data port as a Z80 at 3.58 MHz would, one access
 //! every `N` CPU cycles at 1.5 dots each, and read back what arrived.
 
-use sega_vdp::{SegaVdp, VdpRegion, VdpVariant};
+use emu198x_sega_315_5124::{SegaVdp, VdpRegion, VdpVariant};
 
 /// Dots in a scan line.
 const DOTS_PER_LINE: usize = 342;
