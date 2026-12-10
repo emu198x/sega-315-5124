@@ -226,8 +226,9 @@ pub const NTSC_DOT_CLOCK_HZ: f64 = 5_369_318.0;
 /// twelve times the PAL colour subcarrier (12 x 4.43361875 MHz), the VDP
 /// takes master ÷ 10 and the Z80 master ÷ 15. MAME's `sms.cpp` states the
 /// master clock and both divisors; Genesis Plus GX's `system.c` gives the
-/// same 53203424, and `reference/by-topic/vdp-sms/vdp-sms-reference.md`
-/// reaches 5.320 MHz from the other direction. The machine's own
+/// same 53203424, and SMS Power!'s VDP documentation
+/// (<https://www.smspower.org/Development>) reaches 5.320 MHz from the other
+/// direction. The machine's own
 /// `PAL_PSG_CLOCK_HZ` has been 3546893 — master ÷ 15 — all along, so this
 /// constant disagreed with its neighbour by 0.44%.
 pub const PAL_DOT_CLOCK_HZ: f64 = 5_320_342.0;

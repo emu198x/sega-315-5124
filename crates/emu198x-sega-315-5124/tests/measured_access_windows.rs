@@ -6,8 +6,7 @@
 //! so a program that writes faster than those cycles come round loses bytes.
 //!
 //! - Sega's *Software Reference Manual for the Sega Mark III* (1986), Hardware
-//!   Reference Manual p. 12, at
-//!   `reference/by-system/sega-master-system/1986-sega-mark-iii-software-reference-manual.source.json`:
+//!   Reference Manual p. 12:
 //!   "The VDP chip cannot process data any faster than the following rates:
 //!   16 Z80A T-States during VBLANK, 29 Z80A T-States during active video."
 //!   It applies this to VRAM and CRAM.

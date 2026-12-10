@@ -1,8 +1,7 @@
 //! Register-set conformance for the Sega VDP, derived from SMS Power's
-//! "Development: VDP Registers" page (mirrored at
-//! `reference/by-topic/vdp-sms/smspower-vdp-registers.txt`, retrieved
-//! 2026-04-18, page last modified 2026-02-04) and the distillation at
-//! `reference/by-topic/vdp-sms/vdp-sms-reference.md`.
+//! "Development: VDP Registers" page
+//! (<https://www.smspower.org/Development>, retrieved 2026-04-18, page last
+//! modified 2026-02-04) and the rest of SMS Power!'s VDP documentation.
 //!
 //! Every test drives the chip through its ports using the two write idioms
 //! the reference gives, so what is under test is the register decode a game
