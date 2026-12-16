@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/emu198x/sega-315-5124/compare/emu198x-sega-315-5124-v0.1.1...emu198x-sega-315-5124-v0.1.2) - 2026-12-16
+
+### Fixed
+
+- draw background colour zero from its tile's palette
+
 ## [0.1.1] - 2026-11-30
 
 ### Changed
