@@ -1752,7 +1752,6 @@ mod tests {
         // Sega Mark III Software Reference Manual: COLOR, BACKGROUND SYSTEM
         // and SPRITE/BACKGROUND DISPLAY PRIORITY. Zero is a palette entry;
         // its special treatment is that it never hides a sprite.
-        let mut mismatches = Vec::new();
         for model in 0..3 {
             for palette in [0_u16, 16] {
                 for priority in [false, true] {
@@ -1796,24 +1795,14 @@ mod tests {
                                 full << 8
                             };
                         let pixel = vdp.plot_index(y, x).expect("visible coordinate");
-                        if vdp.framebuffer[pixel] != expected {
-                            mismatches.push((
-                                model,
-                                palette,
-                                priority,
-                                sprite,
-                                vdp.framebuffer[pixel],
-                                expected,
-                            ));
-                        }
+                        assert_eq!(
+                            vdp.framebuffer[pixel], expected,
+                            "model {model}, palette {palette}, priority {priority}, sprite {sprite}"
+                        );
                     }
                 }
             }
         }
-        assert!(
-            mismatches.is_empty(),
-            "palette-selection mismatches: {mismatches:?}"
-        );
     }
 
     #[test]
