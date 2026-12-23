@@ -108,6 +108,10 @@ These are places where I don't know that the crate is right.
   crate uses windows every 32 dots after a 7-dot delay, which puts the
   boundary at the 26 Z80 cycles measured on an SMS2. The phase of the
   windows within the line is my choice.
+- **When a border colour change shows.** The crate draws the border in the
+  colour R7 selects as the beam crosses it, so a change shows from the next
+  border pixel. No source I found says the chip holds R7 for a line or a
+  frame, and none gives the exact dot. Nobody has measured it.
 - **What a late access does.** Nobody has measured it. Sources offer two
   answers; the crate follows the Sega-specific evidence, where a late write
   lands at the earlier write's address.
@@ -127,8 +131,6 @@ These are places where I don't know that the crate is right.
   at 192 lines. That is a decision, not a fact about the silicon: no source
   says where the LCD window would sit on a taller picture, and no Game Gear
   software is known to ask.
-- **Backdrop changes in the middle of a frame.** They take effect on the next
-  frame. The source calls this a simplification.
 
 ## Reporting a difference from real hardware
 
