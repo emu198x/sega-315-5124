@@ -380,6 +380,8 @@ pub struct SegaVdp {
     dot: u16,
     region: VdpRegion,
     variant: VdpVariant,
+    /// What the machine displays, row by row, and after it any top border
+    /// already scanned for the next frame (see [`Self::scan_border`]).
     framebuffer: Vec<u32>,
     /// Per-line sprite colour-index buffer (0 = no sprite pixel), evaluated at
     /// the start of each active line and overlaid per pixel. Transient — not
@@ -448,7 +450,12 @@ impl SegaVdp {
     /// `framebuffer_height()`.
     #[must_use]
     pub fn framebuffer(&self) -> &[u32] {
-        &self.framebuffer
+        &self.framebuffer[..self.visible_len()]
+    }
+
+    /// Pixels in the displayed part of `framebuffer`.
+    const fn visible_len(&self) -> usize {
+        (self.framebuffer_width() * self.framebuffer_height()) as usize
     }
 
     /// Width of what the machine displays: the television envelope for a
@@ -822,6 +829,11 @@ impl SegaVdp {
     /// picture.
     #[must_use]
     pub fn beam_framebuffer_position(&self) -> Option<(u32, u32)> {
+        self.framebuffer_position(self.dot)
+    }
+
+    /// Where `dot` of the current line is on the framebuffer.
+    fn framebuffer_position(&self, dot: u16) -> Option<(u32, u32)> {
         if self.is_game_gear {
             return None;
         }
@@ -831,7 +843,7 @@ impl SegaVdp {
 
         // Horizontal: the picture and the right border, else the left border
         // of the line the beam is about to start.
-        let dot = u32::from(self.dot);
+        let dot = u32::from(dot);
         let (x, next_line) = if dot + left < width {
             (dot + left, false)
         } else if dot >= u32::from(DOTS_PER_LINE) - left {
@@ -913,14 +925,46 @@ impl SegaVdp {
     // Timing
     // -----------------------------------------------------------------------
 
-    /// Fill the entire framebuffer with the current backdrop colour.
-    /// Called at frame start so top + bottom border regions plus the
-    /// left + right columns of each active row carry the border
-    /// colour. Mid-frame backdrop changes affect the *next* frame —
-    /// a v1 simplification, matches the TMS9918 family's treatment.
-    fn fill_border(&mut self) {
+    /// Start a frame with the top border the beam has already scanned.
+    ///
+    /// The rest is filled with the backdrop colour, and so is the top border
+    /// when nothing has scanned it: at power-on, or after loading a state.
+    fn begin_frame(&mut self) {
+        let visible = self.visible_len();
         let backdrop = self.backdrop_color();
-        self.framebuffer.fill(backdrop);
+        self.framebuffer[..visible].fill(backdrop);
+        self.framebuffer.copy_within(visible.., 0);
+        self.framebuffer.truncate(visible);
+    }
+
+    /// Draw the border at `dot` of the current line, in the colour R7 selects
+    /// now. Does nothing over the picture or in blanking.
+    ///
+    /// The top border, and the left border of the first line, are scanned
+    /// before the frame they belong to begins. They wait past the end of the
+    /// displayed pixels, so the frame a host is about to read keeps its own,
+    /// until [`Self::begin_frame`] moves them into place.
+    fn scan_border(&mut self, dot: u16) {
+        let below_picture = u32::from(self.scanline) >= self.active_height;
+        if !below_picture && u32::from(dot) < ACTIVE_WIDTH {
+            return;
+        }
+        let Some((x, y)) = self.framebuffer_position(dot) else {
+            return;
+        };
+        let backdrop = self.backdrop_color();
+        let width = self.framebuffer_width();
+        let mut index = (y * width + x) as usize;
+        let top = self.region.border_top(self.active_height);
+        if below_picture && y <= top {
+            let visible = self.visible_len();
+            let needed = visible + ((top + 1) * width) as usize;
+            if self.framebuffer.len() < needed {
+                self.framebuffer.resize(needed, backdrop);
+            }
+            index += visible;
+        }
+        self.framebuffer[index] = backdrop;
     }
 
     /// Sample R9 for the frame about to be scanned.
@@ -951,7 +995,7 @@ impl SegaVdp {
         self.service_cpu_access();
 
         if self.scanline == 0 && self.dot == 0 {
-            self.fill_border();
+            self.begin_frame();
             self.latch_frame_registers();
         }
         let active_lines = self.active_height as u16;
@@ -961,6 +1005,7 @@ impl SegaVdp {
         if self.scanline < active_lines && self.dot < ACTIVE_WIDTH as u16 {
             self.render_pixel(self.scanline as usize, self.dot as usize);
         }
+        self.scan_border(self.dot);
         self.dot += 1;
         if self.dot >= DOTS_PER_LINE {
             self.dot = 0;
@@ -978,11 +1023,14 @@ impl SegaVdp {
             self.perform_cpu_access(pending);
         }
         if self.scanline == 0 {
-            self.fill_border();
+            self.begin_frame();
             self.latch_frame_registers();
         }
         if self.scanline < self.active_height as u16 {
             self.render_scanline(self.scanline);
+        }
+        for dot in 0..DOTS_PER_LINE {
+            self.scan_border(dot);
         }
         self.advance_line()
     }
@@ -1513,6 +1561,9 @@ impl SegaVdp {
             address,
             dots_left,
         });
+        // This format carries no pixels, so any border already scanned
+        // belongs to the state being replaced.
+        self.framebuffer.truncate(self.visible_len());
         Ok(p)
     }
 
