@@ -46,6 +46,8 @@
 
 #![allow(clippy::cast_possible_truncation)]
 
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 use serde_big_array::BigArray;
 
@@ -326,6 +328,31 @@ struct PendingAccess {
 // ---------------------------------------------------------------------------
 // VDP
 // ---------------------------------------------------------------------------
+
+/// The first pixel of the columns R0 bit 7 locks against vertical scrolling.
+const LOCKED_COLUMNS_START: usize = 192;
+
+/// One row of a Mode 4 background tile.
+struct Tile {
+    /// The four bitplanes, leftmost pixel in bit 7.
+    planes: [u8; 4],
+    /// Whether its opaque pixels hide sprites.
+    priority: bool,
+    /// Where its half of CRAM starts.
+    palette: usize,
+    /// Which of its pixels the column asked for is.
+    fine_x: usize,
+}
+
+impl Tile {
+    /// The colour index of pixel `x`, 0 being the leftmost and transparent
+    /// against sprites.
+    fn color(&self, x: usize) -> usize {
+        self.planes.iter().rev().fold(0, |color, plane| {
+            color << 1 | usize::from(plane >> (7 - x) & 1)
+        })
+    }
+}
 
 /// Sega VDP.
 #[derive(Serialize, Deserialize)]
@@ -708,20 +735,6 @@ impl SegaVdp {
         }
     }
 
-    /// Count down to the pending access's window, and perform it there.
-    fn service_cpu_access(&mut self) {
-        let Some(pending) = &mut self.pending_access else {
-            return;
-        };
-        if pending.dots_left > 0 {
-            pending.dots_left -= 1;
-            return;
-        }
-        let pending = *pending;
-        self.pending_access = None;
-        self.perform_cpu_access(pending);
-    }
-
     /// Perform a CPU access in its window.
     fn perform_cpu_access(&mut self, access: PendingAccess) {
         let addr = access.address as usize & 0x3FFF;
@@ -825,7 +838,7 @@ impl SegaVdp {
     /// is arithmetic rather than a table of phases.
     ///
     /// `None` on a Game Gear: its framebuffer is an LCD panel with no border
-    /// to scan, and [`plot_index`](Self::plot_index) already answers for the
+    /// to scan, and [`plot_range`](Self::plot_range) already answers for the
     /// picture.
     #[must_use]
     pub fn beam_framebuffer_position(&self) -> Option<(u32, u32)> {
@@ -937,18 +950,35 @@ impl SegaVdp {
         self.framebuffer.truncate(visible);
     }
 
-    /// Draw the border at `dot` of the current line, in the colour R7 selects
+    /// Draw the border at `dots` of the current line, in the colour R7 selects
     /// now. Does nothing over the picture or in blanking.
     ///
     /// The top border, and the left border of the first line, are scanned
     /// before the frame they belong to begins. They wait past the end of the
     /// displayed pixels, so the frame a host is about to read keeps its own,
     /// until [`Self::begin_frame`] moves them into place.
-    fn scan_border(&mut self, dot: u16) {
+    fn scan_border(&mut self, dots: Range<u16>) {
         let below_picture = u32::from(self.scanline) >= self.active_height;
-        if !below_picture && u32::from(dot) < ACTIVE_WIDTH {
-            return;
+        let start = if below_picture {
+            0
+        } else {
+            ACTIVE_WIDTH as u16
+        };
+        // The picture's columns and the right border, then the left border of
+        // the next line. Between them is blanking.
+        let left = self.region.border_left() as u16;
+        let right_edge = self.framebuffer_width() as u16 - left;
+        for part in [start..right_edge, DOTS_PER_LINE - left..DOTS_PER_LINE] {
+            let first = part.start.max(dots.start);
+            let last = part.end.min(dots.end);
+            if first < last {
+                self.fill_border(first, usize::from(last - first));
+            }
         }
+    }
+
+    /// Fill `count` border pixels, side by side from `dot`.
+    fn fill_border(&mut self, dot: u16, count: usize) {
         let Some((x, y)) = self.framebuffer_position(dot) else {
             return;
         };
@@ -956,7 +986,7 @@ impl SegaVdp {
         let width = self.framebuffer_width();
         let mut index = (y * width + x) as usize;
         let top = self.region.border_top(self.active_height);
-        if below_picture && y <= top {
+        if u32::from(self.scanline) >= self.active_height && y <= top {
             let visible = self.visible_len();
             let needed = visible + ((top + 1) * width) as usize;
             if self.framebuffer.len() < needed {
@@ -964,7 +994,7 @@ impl SegaVdp {
             }
             index += visible;
         }
-        self.framebuffer[index] = backdrop;
+        self.framebuffer[index..index + count].fill(backdrop);
     }
 
     /// Sample R9 for the frame about to be scanned.
@@ -988,25 +1018,59 @@ impl SegaVdp {
     /// belongs to, so a host that interleaves the CPU per dot sees it at the
     /// right scanline — the timing that makes Mode-4 raster splits land
     /// correctly. For a static frame the framebuffer is identical to the old
-    /// scanline-batched render (both route every pixel through `bg_pixel`).
+    /// scanline-batched render (both route every pixel through `mode4_tile`).
     pub fn tick(&mut self) -> bool {
-        // A CPU access whose window has come round is performed before this
-        // dot's pixel is fetched.
-        self.service_cpu_access();
+        self.run(1)
+    }
 
-        if self.scanline == 0 && self.dot == 0 {
-            self.begin_frame();
-            self.latch_frame_registers();
+    /// Advance `dots`, exactly as that many calls to [`tick`](Self::tick)
+    /// would, drawing a tile or a stretch of border at a time. Returns true if
+    /// a frame ended on the way.
+    pub fn run(&mut self, mut dots: u32) -> bool {
+        let mut frame_ended = false;
+        while dots != 0 {
+            let mut stretch = dots.min(u32::from(DOTS_PER_LINE - self.dot)) as u16;
+            // A CPU access whose window has come round is performed before
+            // that dot's pixel is fetched, and nothing else moves until then.
+            match &mut self.pending_access {
+                Some(pending) if pending.dots_left > 0 => {
+                    stretch = stretch.min(pending.dots_left);
+                    pending.dots_left -= stretch;
+                }
+                Some(_) => {
+                    if let Some(pending) = self.pending_access.take() {
+                        self.perform_cpu_access(pending);
+                    }
+                }
+                None => {}
+            }
+            frame_ended |= self.scan(stretch);
+            dots -= u32::from(stretch);
         }
-        let active_lines = self.active_height as u16;
-        if self.scanline < active_lines && self.dot == 0 {
-            self.prepare_line_sprites(self.scanline as usize);
+        frame_ended
+    }
+
+    /// Scan `dots` of the current line, which must not run past its end.
+    fn scan(&mut self, dots: u16) -> bool {
+        if self.dot == 0 {
+            if self.scanline == 0 {
+                self.begin_frame();
+                self.latch_frame_registers();
+            }
+            if self.scanline < self.active_height as u16 {
+                self.prepare_line_sprites(self.scanline as usize);
+            }
         }
-        if self.scanline < active_lines && self.dot < ACTIVE_WIDTH as u16 {
-            self.render_pixel(self.scanline as usize, self.dot as usize);
+        let end = self.dot + dots;
+        if self.scanline < self.active_height as u16 {
+            let last = end.min(ACTIVE_WIDTH as u16);
+            self.render_pixels(
+                self.scanline as usize,
+                usize::from(self.dot)..usize::from(last),
+            );
         }
-        self.scan_border(self.dot);
-        self.dot += 1;
+        self.scan_border(self.dot..end);
+        self.dot = end;
         if self.dot >= DOTS_PER_LINE {
             self.dot = 0;
             return self.advance_line();
@@ -1029,9 +1093,7 @@ impl SegaVdp {
         if self.scanline < self.active_height as u16 {
             self.render_scanline(self.scanline);
         }
-        for dot in 0..DOTS_PER_LINE {
-            self.scan_border(dot);
-        }
+        self.scan_border(0..DOTS_PER_LINE);
         self.advance_line()
     }
 
@@ -1110,90 +1172,110 @@ impl SegaVdp {
             + self.region.border_left() as usize
     }
 
-    /// Where active-area pixel (`line`, `x`) lands in the framebuffer, or
-    /// `None` when this machine does not display it.
+    /// Where active-area pixels `pixels` of `line` land in the framebuffer:
+    /// the ones this machine displays, and the index of the first.
     ///
     /// The Master System displays every active pixel inside a border. The
     /// Game Gear displays a 160x144 window from the middle and nothing
     /// else — the rest is rendered by the VDP and never reaches the LCD.
-    fn plot_index(&self, line: usize, x: usize) -> Option<usize> {
+    fn plot_range(&self, line: usize, pixels: Range<usize>) -> (Range<usize>, usize) {
         if !self.is_game_gear {
-            return Some(self.active_offset(line) + x);
+            let index = self.active_offset(line) + pixels.start;
+            return (pixels, index);
         }
-        let column = x.checked_sub(GG_ORIGIN_X as usize)?;
-        let row = line.checked_sub(GG_ORIGIN_Y as usize)?;
-        if column >= GG_WIDTH as usize || row >= GG_HEIGHT as usize {
-            return None;
+        let (left, top) = (GG_ORIGIN_X as usize, GG_ORIGIN_Y as usize);
+        if !(top..top + GG_HEIGHT as usize).contains(&line) {
+            return (0..0, 0);
         }
-        Some(row * GG_WIDTH as usize + column)
+        let first = pixels.start.max(left);
+        let last = pixels.end.min(left + GG_WIDTH as usize);
+        if first >= last {
+            return (0..0, 0);
+        }
+        (first..last, (line - top) * GG_WIDTH as usize + first - left)
     }
 
     fn render_scanline(&mut self, line: u16) {
         let line = line as usize;
         self.prepare_line_sprites(line);
-        for x in 0..ACTIVE_WIDTH as usize {
-            self.render_pixel(line, x);
-        }
+        self.render_pixels(line, 0..ACTIVE_WIDTH as usize);
     }
 
-    /// Draw the active pixel at column `x` of `line`. In Mode 4 the background
-    /// and this line's sprite pixel are arbitrated by the SMS priority rule:
-    /// the sprite is shown **unless** an *opaque* background pixel
-    /// (`color_idx != 0`) belongs to a tile whose priority bit is set — then the
-    /// foreground background tile occludes the sprite (status bars, HUD layers).
-    /// Background `color_idx` 0 is transparent for this comparison, so sprites
-    /// always show through it regardless of the priority bit.
-    fn render_pixel(&mut self, line: usize, x: usize) {
-        let sprite = self.sprite_buf[x];
-        let argb = if self.display_enabled() && self.mode4_active() {
-            if self.left_column_hidden() && x < 8 {
-                // R0 bit 5 draws the leftmost eight pixels as border, and the
-                // reference's rendering order applies that *after* sprites are
-                // composited. That ordering is the point of the bit: SMS Power
-                // notes that showing the column is what stops sprites
-                // scrolling smoothly off either edge, so what the mask has to
-                // hide is sprites, not background alone.
-                self.backdrop_color()
-            } else {
-                let (bg_idx, bg_priority, palette) = self.mode4_bg_lookup(line, x);
-                let bg_opaque = bg_idx != 0;
-                if sprite != 0 && !(bg_priority && bg_opaque) {
-                    self.cram_to_argb(16 + sprite as usize)
+    /// Draw the active pixels at columns `pixels` of `line`. In Mode 4 the
+    /// background and this line's sprite pixels are arbitrated by the SMS
+    /// priority rule: the sprite is shown **unless** an *opaque* background
+    /// pixel (`color_idx != 0`) belongs to a tile whose priority bit is set —
+    /// then the foreground background tile occludes the sprite (status bars,
+    /// HUD layers). Background `color_idx` 0 is transparent for this comparison,
+    /// so sprites always show through it regardless of the priority bit.
+    fn render_pixels(&mut self, line: usize, pixels: Range<usize>) {
+        let (pixels, index) = self.plot_range(line, pixels);
+        if pixels.is_empty() {
+            return;
+        }
+        let mut framebuffer = std::mem::take(&mut self.framebuffer);
+        let out = &mut framebuffer[index..index + pixels.len()];
+        if self.display_enabled() && self.mode4_active() {
+            self.draw_mode4(line, pixels, out);
+        } else {
+            // The backdrop shows in two cases, for different reasons. With the
+            // display disabled that is correct — the reference's rendering
+            // order says the whole active area is overwritten with it. With M4
+            // clear it is a stated limit: the four inherited TMS9918A modes are
+            // not implemented, for the reasons in this module's documentation,
+            // and a flat screen is the honest rendering of a mode we do not
+            // draw.
+            let backdrop = self.backdrop_color();
+            for (out, &sprite) in out.iter_mut().zip(&self.sprite_buf[pixels]) {
+                *out = if sprite != 0 {
+                    self.cram_to_argb(16 + usize::from(sprite))
+                } else {
+                    backdrop
+                };
+            }
+        }
+        self.framebuffer = framebuffer;
+    }
+
+    /// Draw Mode 4 `pixels` of `line` into `out`, a tile at a time.
+    fn draw_mode4(&self, line: usize, pixels: Range<usize>, out: &mut [u32]) {
+        let first = pixels.start;
+        let mut x = first;
+        if self.left_column_hidden() && x < 8 {
+            // R0 bit 5 draws the leftmost eight pixels as border, and the
+            // reference's rendering order applies that *after* sprites are
+            // composited. That ordering is the point of the bit: SMS Power
+            // notes that showing the column is what stops sprites
+            // scrolling smoothly off either edge, so what the mask has to
+            // hide is sprites, not background alone.
+            x = pixels.end.min(8);
+            out[..x - first].fill(self.backdrop_color());
+        }
+        while x < pixels.end {
+            let tile = self.mode4_tile(line, x);
+            let mut end = pixels.end.min(x + 8 - tile.fine_x);
+            if x < LOCKED_COLUMNS_START {
+                end = end.min(LOCKED_COLUMNS_START);
+            }
+            for (step, &sprite) in self.sprite_buf[x..end].iter().enumerate() {
+                let bg = tile.color(tile.fine_x + step);
+                out[x - first + step] = if sprite != 0 && !(tile.priority && bg != 0) {
+                    self.cram_to_argb(16 + usize::from(sprite))
                 } else {
                     // Colour zero still belongs to the tile's palette. It
                     // is transparent only when arbitrating against sprites;
                     // R7 supplies the border/blanking colour, not this pixel.
-                    self.cram_to_argb(palette + bg_idx as usize)
-                }
+                    self.cram_to_argb(tile.palette + bg)
+                };
             }
-        } else if sprite != 0 {
-            self.cram_to_argb(16 + sprite as usize)
-        } else {
-            self.bg_pixel(line, x)
-        };
-        if let Some(index) = self.plot_index(line, x) {
-            self.framebuffer[index] = argb;
+            x = end;
         }
     }
 
-    /// Background colour when active Mode-4 rendering is not in effect.
-    ///
-    /// Two cases reach here and both render as backdrop, for different
-    /// reasons. With the display disabled that is correct — the reference's
-    /// rendering order says the whole active area is overwritten with the
-    /// backdrop. With M4 clear it is a stated limit: the four inherited
-    /// TMS9918A modes are not implemented, for the reasons in this module's
-    /// documentation, and a flat screen is the honest rendering of a mode we
-    /// do not draw.
-    fn bg_pixel(&self, _line: usize, _x: usize) -> u32 {
-        self.backdrop_color()
-    }
-
-    /// Background colour-index, tile priority bit, and palette base at column
-    /// `pixel_x` of `line` in Mode 4. `color_idx` 0 is transparent for sprite
-    /// priority; `priority` is the tile's foreground bit. The colour itself is
-    /// resolved by the caller so it can arbitrate against the sprite pixel.
-    fn mode4_bg_lookup(&self, line: usize, pixel_x: usize) -> (u8, bool, usize) {
+    /// The background tile at column `pixel_x` of `line` in Mode 4. It serves
+    /// the pixels from there to the tile's right-hand edge, or to
+    /// [`LOCKED_COLUMNS_START`] if that comes first.
+    fn mode4_tile(&self, line: usize, pixel_x: usize) -> Tile {
         // R2 in the 192-line mode is bits 3-1 times $800. In the tall modes
         // only bits 3-2 count, times $1000, with $700 added — so the same
         // R2 = $FF that gives $3800 in one gives $3700 in the other.
@@ -1211,7 +1293,7 @@ impl SegaVdp {
         // itself a fixed status panel down the right-hand side. The lock is
         // keyed to the screen column, before horizontal scrolling moves the
         // background under it.
-        let scroll_y = if vscroll_lock && pixel_x >= 192 {
+        let scroll_y = if vscroll_lock && pixel_x >= LOCKED_COLUMNS_START {
             0
         } else {
             self.vscroll as usize
@@ -1251,7 +1333,6 @@ impl SegaVdp {
         let priority = nt_entry & 0x1000 != 0;
 
         let row = if v_flip { 7 - fine_y } else { fine_y };
-        let col = if h_flip { fine_x } else { 7 - fine_x };
 
         // 4bpp planar: 4 bytes per row, 32 bytes per tile.
         //
@@ -1270,17 +1351,22 @@ impl SegaVdp {
         };
         let low_addr = low_idx * 32 + row * 4;
         let high_addr = high_idx * 32 + row * 4;
-        let b0 = self.vram[low_addr & 0x3FFF];
-        let b1 = self.vram[(low_addr + 1) & 0x3FFF];
-        let b2 = self.vram[(high_addr + 2) & 0x3FFF];
-        let b3 = self.vram[(high_addr + 3) & 0x3FFF];
-
-        let color_idx = ((b0 >> col) & 1)
-            | (((b1 >> col) & 1) << 1)
-            | (((b2 >> col) & 1) << 2)
-            | (((b3 >> col) & 1) << 3);
-
-        (color_idx, priority, palette)
+        let planes = [
+            self.vram[low_addr & 0x3FFF],
+            self.vram[(low_addr + 1) & 0x3FFF],
+            self.vram[(high_addr + 2) & 0x3FFF],
+            self.vram[(high_addr + 3) & 0x3FFF],
+        ];
+        Tile {
+            planes: if h_flip {
+                planes.map(u8::reverse_bits)
+            } else {
+                planes
+            },
+            priority,
+            palette,
+            fine_x,
+        }
     }
 
     /// Prepare the Mode 4 sprite overlay and status flags. Sprite selection
@@ -1618,6 +1704,12 @@ mod tests {
 
     use super::*;
 
+    /// Where one active pixel lands in the framebuffer, if it is displayed.
+    fn plot_index(vdp: &SegaVdp, line: usize, x: usize) -> Option<usize> {
+        let (pixels, index) = vdp.plot_range(line, x..x + 1);
+        (!pixels.is_empty()).then_some(index)
+    }
+
     #[test]
     fn new_vdp_has_blank_framebuffer() {
         let vdp = SegaVdp::new(VdpRegion::Ntsc, VdpVariant::Sms2);
@@ -1771,7 +1863,7 @@ mod tests {
 
         // Opaque, high-priority background occludes the sprite.
         let mut vdp = setup(true, true);
-        vdp.render_pixel(0, 0);
+        vdp.render_pixels(0, 0..1);
         assert_eq!(
             vdp.framebuffer[fb],
             vdp.cram_to_argb(1),
@@ -1780,7 +1872,7 @@ mod tests {
 
         // Without the priority bit, the sprite shows over the same tile.
         let mut vdp = setup(false, true);
-        vdp.render_pixel(0, 0);
+        vdp.render_pixels(0, 0..1);
         assert_eq!(
             vdp.framebuffer[fb],
             vdp.cram_to_argb(16 + 5),
@@ -1790,7 +1882,7 @@ mod tests {
         // Priority bit set but the background pixel is transparent (index 0):
         // a transparent BG pixel is never in front, so the sprite shows.
         let mut vdp = setup(true, false);
-        vdp.render_pixel(0, 0);
+        vdp.render_pixels(0, 0..1);
         assert_eq!(
             vdp.framebuffer[fb],
             vdp.cram_to_argb(16 + 5),
@@ -1835,7 +1927,7 @@ mod tests {
                             vdp.cram[21] = 0x3f;
                         }
                         vdp.sprite_buf[x] = sprite;
-                        vdp.render_pixel(y, x);
+                        vdp.render_pixels(y, x..x + 1);
                         let full = if model == 0 { 238_u32 } else { 255 };
                         let expected = 0xff00_0000
                             | if sprite != 0 {
@@ -1845,7 +1937,7 @@ mod tests {
                             } else {
                                 full << 8
                             };
-                        let pixel = vdp.plot_index(y, x).expect("visible coordinate");
+                        let pixel = plot_index(&vdp, y, x).expect("visible coordinate");
                         assert_eq!(
                             vdp.framebuffer[pixel], expected,
                             "model {model}, palette {palette}, priority {priority}, sprite {sprite}"
@@ -1937,29 +2029,29 @@ mod tests {
         let gg_origin_y = GG_ORIGIN_Y;
 
         assert_eq!(
-            gg.plot_index(0, 0),
+            plot_index(&gg, 0, 0),
             None,
             "top-left of the active area is off-LCD"
         );
         assert_eq!(
-            gg.plot_index(gg_origin_y as usize, GG_ORIGIN_X as usize),
+            plot_index(&gg, gg_origin_y as usize, GG_ORIGIN_X as usize),
             Some(0),
             "the window's first pixel is the buffer's first pixel"
         );
         let last_row = (gg_origin_y + GG_HEIGHT - 1) as usize;
         let last_column = (GG_ORIGIN_X + GG_WIDTH - 1) as usize;
         assert_eq!(
-            gg.plot_index(last_row, last_column),
+            plot_index(&gg, last_row, last_column),
             Some((GG_WIDTH * GG_HEIGHT - 1) as usize),
             "the window's last pixel is the buffer's last pixel"
         );
         assert_eq!(
-            gg.plot_index(last_row, last_column + 1),
+            plot_index(&gg, last_row, last_column + 1),
             None,
             "one column past the window must not wrap onto the next row"
         );
         assert_eq!(
-            gg.plot_index(last_row + 1, last_column),
+            plot_index(&gg, last_row + 1, last_column),
             None,
             "one row past the window must not run off the buffer"
         );
@@ -1971,7 +2063,7 @@ mod tests {
     fn the_master_system_keeps_its_border() {
         let sms = SegaVdp::new(VdpRegion::Ntsc, VdpVariant::Sms2);
         assert_eq!(
-            sms.plot_index(0, 0),
+            plot_index(&sms, 0, 0),
             Some(
                 (VdpRegion::Ntsc.border_top(ACTIVE_HEIGHT) * VdpRegion::Ntsc.framebuffer_width()
                     + VdpRegion::Ntsc.border_left()) as usize
