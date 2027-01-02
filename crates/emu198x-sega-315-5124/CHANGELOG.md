@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5](https://github.com/emu198x/sega-315-5124/compare/emu198x-sega-315-5124-v0.1.4...emu198x-sega-315-5124-v0.1.5) - 2027-01-02
+
+### Fixed
+
+- scroll 224-line pictures through all 32 rows of the name table
+
 ## [0.1.4](https://github.com/emu198x/sega-315-5124/compare/emu198x-sega-315-5124-v0.1.3...emu198x-sega-315-5124-v0.1.4) - 2026-12-29
 
 ### Performance
