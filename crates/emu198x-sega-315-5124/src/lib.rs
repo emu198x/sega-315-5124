@@ -1299,9 +1299,14 @@ impl SegaVdp {
             self.vscroll as usize
         };
 
-        // The name table is 28 rows in the 192 and 224-line modes and 32 in
-        // the 240-line one, so the scroll wraps at 224 pixels or 256.
-        let wrap = if self.active_height > 224 { 256 } else { 224 };
+        // The name table is 28 rows in the 192-line mode and 32 in the two
+        // taller ones, so the scroll wraps at 224 pixels or 256 (Charles
+        // MacDonald, "Sega Master System VDP documentation", 2002, section 9).
+        let wrap = if self.active_height > ACTIVE_HEIGHT {
+            256
+        } else {
+            224
+        };
         let effective_line = (line + scroll_y) % wrap;
         let tile_row = effective_line / 8;
         let fine_y = effective_line & 7;

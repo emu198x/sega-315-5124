@@ -378,8 +378,11 @@ fn the_sprite_list_terminator_is_disabled_in_the_tall_modes() {
     }
 }
 
-/// "Vertical: wraps modulo 224 in 192/224-line modes, modulo 256 in 240-line
-/// mode." The name table is 28 rows in the first two and 32 in the last.
+/// The name table is 28 rows in the 192-line mode, "so the vertical scroll
+/// register wraps past 223". It is 32 rows "in the 224 and 240-line display
+/// modes", so there it "wraps past 255" (Charles MacDonald, "Sega Master System
+/// VDP documentation", 2002, section 9). The menu of The Excellent Dizzy
+/// Collection depends on it: 224 lines, scrolled.
 #[test]
 fn the_vertical_scroll_wraps_at_the_name_tables_height() {
     // Every name-table row draws a different colour, so the pixel names the
@@ -387,7 +390,7 @@ fn the_vertical_scroll_wraps_at_the_name_tables_height() {
     // given scroll 28 rows apart, and 28 is even, so a two-colour scene reads
     // the same either way.
     const COLOURS: u16 = 15;
-    for (height, wrap) in [(192u32, 224u32), (224, 224), (240, 256)] {
+    for (height, wrap) in [(192u32, 224u32), (224, 256), (240, 256)] {
         let mut vdp = blank(VdpRegion::Ntsc, height);
         write_register(&mut vdp, 2, 0xFF);
         write_register(&mut vdp, 9, 232); // past 224, short of 256
